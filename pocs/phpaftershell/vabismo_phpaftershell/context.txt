@@ -1,0 +1,49 @@
+# Exploit Context: VABISMO's PHPAfterShell-poc (CVE-2026-126714)
+
+## Vulnerability Overview
+This exploit targets CVE-2026-126714, a critical vulnerability in PHP's file-based session handler. It allows unauthenticated Remote Code Execution (RCE) by exploiting a race condition during session file writes, leading to arbitrary object deserialization.
+
+## Technical Details
+- **CVE-2026-126714:** A flaw in `ps_files_write()` where a session file write is interrupted (e.g., by an OOM killer) between `pwrite()` and `ftruncate()`.
+- **Impact:** Unauthenticated RCE. The attacker can inject arbitrary data into the session file, which is later deserialized, leading to code execution if a gadget chain is present in the target application.
+- **CVSS Score:** 9.2 (Critical).
+- **Affected Versions:** PHP 8.2 < 8.2.36, PHP 8.3 < 8.3.37, PHP 8.4 < 8.4.28, PHP 8.5 < 8.5.13.
+- **Fixed Versions:** PHP 8.2.36, 8.3.37, 8.4.28, 8.5.13 (released Nov 19, 2026).
+
+## Exploit Methodology
+The exploit uses a **remote memory pressure** technique to interrupt the session write:
+1. **Session Upload Progress:** The attacker uses the default `session.upload_progress` feature to inject controlled data into the session file via a multipart/form-data POST request.
+2. **Memory Pressure:** The attacker sends large amounts of data to trigger the kernel's OOM killer, killing the PHP worker mid-write.
+3. **Session Splicing:** The interrupted write leaves the session file as a hybrid of old and new data. The attacker crafts the new data to contain a serialized malicious object at the beginning, and relies on the old data to fill the rest, creating a valid (but malicious) serialized structure.
+4. **Deserialization:** When the victim makes a subsequent request, PHP reads the corrupted session file, deserializes the malicious object, and triggers a gadget chain in the target application.
+
+## Gadget Chains (Frameworks)
+This PoC includes specific gadget chains for popular frameworks:
+- **filecache:** Bare PHP demo app (default).
+- **wordpress:** WordPress 6.4.1 (uses `WP_HTML_Token`).
+- **laravel:** Laravel 11 (uses `PendingBroadcast`).
+- **drupal:** Drupal 7.98 (uses `SchemaCache`).
+- **drupal10:** Drupal 10.6.17 (uses `FileCookieJar` from Guzzle).
+- **joomla:** Joomla 5.2.1 (uses `FormattedtextLogger`).
+- **thinkphp:** ThinkPHP 6.1.5 (uses `Psr6Cache` from Flysystem).
+
+## Key Flags & Options
+- `--target <URL>`: The base URL of the target (required).
+- `--command <CMD>`: The shell command to execute (required).
+- `--attempts <N>`: The interruption budget (default 40). Higher values increase success probability but take longer.
+- `--chain <NAME>`: The gadget chain to use (e.g., `wordpress`, `laravel`). Default is `filecache`.
+- `-q`: Quiet mode. Only prints the command output.
+
+## Requirements
+- Target must be running a vulnerable version of PHP with file-based sessions enabled.
+- `session.upload_progress.enabled` must be On (default).
+- The target application must contain a usable gadget chain for deserialization.
+- Network access from the attacker machine to the target web server.
+
+## Mitigation
+- **Upgrade PHP:** Update to the latest patched versions listed above.
+- **Disable `session.upload_progress`:** Set `session.upload_progress.enabled = Off` in `php.ini`.
+- **Use Non-File Session Handlers:** Switch to Redis, Memcached, or database session handlers.
+
+## Notes for AI Context
+This exploit is **stochastic** (probabilistic). Success depends on timing and memory layout. The `--attempts` flag controls how many times the exploit tries to interrupt the write. Higher attempts = higher success rate but slower execution. The exploit is **HTTP-only** and requires no target-side cooperation or oracle. It relies entirely on natural signals (timing, connection drops) to guide the attack.

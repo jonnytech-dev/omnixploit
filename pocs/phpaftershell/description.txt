@@ -1,0 +1,51 @@
+The phpAfterShell vulnerability (CVE-2026-126714) is a critical flaw in PHP's file-based session handler. It allows unauthenticated Remote Code Execution (RCE) by exploiting a race condition during session file writes.
+
+Here is the detailed breakdown of how it works:
+
+1. The Root Cause: Non-Atomic Session Writes
+PHP’s default session handler (session.save_handler = files) stores session data in plain text files on disk. When a session is updated, PHP performs two operations:
+
+pwrite(): Writes the new session data to the file.
+ftruncate(): Truncates the file to remove any leftover data from the previous session.
+The Bug: These two operations are not atomic. If the PHP process is killed (e.g., by an OOM killer) or crashes between the pwrite() and ftruncate() calls, the session file is left in a corrupted state. It contains a mix of the new data (prefix) and the old data (suffix).
+
+2. The Attack Surface: session.upload_progress
+To exploit this, you need to control the "new" data being written. PHP has a feature called session.upload_progress (enabled by default) that stores progress info for file uploads into the session.
+
+This feature allows an unauthenticated user to inject arbitrary data into the session file by sending a multipart/form-data POST request with a specific form field (PHP_SESSION_UPLOAD_PROGRESS).
+Because this happens before any application code runs, you don't need to be logged in or know any application secrets.
+3. The Exploit Chain (Step-by-Step)
+Step 1: Prepare the "Old" Data
+The attacker first ensures the target has a valid session file with some known or predictable data. This is the "tail" of the corrupted file.
+
+Step 2: Craft the "New" Data (The Poison)
+The attacker sends a POST request with session.upload_progress set to a carefully crafted value. This value is a serialized PHP object designed to exploit a gadget chain (deserialization vulnerability) present in the target application (e.g., WordPress, Laravel, Drupal, or a custom app).
+
+The goal is to make the "new" data look like a valid serialized object that, when unserialized, triggers a destructor (__destruct) that executes a command (like writing a webshell or running id).
+Step 3: Interrupt the Write (The Trigger)
+The attacker sends a high volume of requests or uses memory pressure (via the --attempts flag in the PoC) to force the PHP worker into an OOM (Out of Memory) state. This causes the PHP process handling the session write to be killed mid-operation.
+
+Because the process is killed, ftruncate() never runs.
+The session file now looks like this: [Serialized Poison Object] + [Old Session Data].
+Step 4: Deserialization & RCE
+The attacker sends a new request to trigger session_start().
+PHP reads the corrupted session file.
+PHP’s session decoder sees the start of the file as a valid serialized object.
+It unserializes the Poison Object.
+The object’s __destruct() method runs, executing the attacker’s command (e.g., writing a webshell to disk).
+The attacker accesses the webshell to gain full RCE.
+4. Why It’s So Dangerous
+Unauthenticated: No login required.
+No Application Code Needed: It exploits the PHP core, not the web app.
+Hard to Detect: The attack looks like a normal file upload. The "kill" signal is hard to distinguish from normal server load.
+Bypasses Many WAFs: Since it uses standard HTTP POST requests and relies on server-side race conditions, many WAFs won’t catch it unless they specifically block session.upload_progress or limit upload rates.
+5. Mitigation
+Upgrade PHP: Upgrade to PHP 8.2.36+, 8.3.37+, 8.4.28+, or 8.5.13+ where this is fixed.
+Disable session.upload_progress: If not needed, disable it in php.ini:
+ini
+
+Copy
+session.upload_progress.enabled = Off
+Use Non-File Session Handlers: Use Redis, Memcached, or a database for session storage. The bug only affects file-based sessions.
+Summary
+phpAfterShell abuses the non-atomic nature of PHP’s file session writes. By injecting malicious serialized data via session.upload_progress and interrupting the write process, an attacker can leave a corrupted session file that, when read, deserializes the malicious object and triggers RCE.

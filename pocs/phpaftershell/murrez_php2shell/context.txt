@@ -1,0 +1,38 @@
+# Exploit Context: Murrez's php2shell (CVE-2026-109618 / CVE-2026-109619)
+
+## Vulnerability Overview
+This exploit targets critical vulnerabilities in the PHP core, specifically CVE-2026-109618 (OOM) and CVE-2026-109619 (Use-After-Free). These bugs allow an unauthenticated attacker to achieve Remote Code Execution (RCE) by manipulating PHP's memory management and session handling.
+
+## Technical Details
+- **CVE-2026-109618 (OOM Trigger):** Allows the attacker to force a PHP worker into an Out-Of-Memory state, causing it to crash or behave unpredictably during request processing.
+- **CVE-2026-109619 (UAF):** Exploits a Use-After-Free condition where a freed memory pointer is accessed. By carefully timing requests and manipulating heap memory, the attacker can control what data is read from this freed pointer.
+- **Impact:** Unauthenticated Remote Code Execution. The attacker can execute arbitrary system commands on the server as the PHP user (e.g., www-data).
+
+## Exploit Methodology
+The exploit uses a "Core Chain" approach:
+1. **Probing:** Sends crafted HTTP requests to identify the PHP version, SAPI (Apache mod_php, Nginx PHP-FPM, etc.), and memory limits.
+2. **Heap Spraying:** Floods the PHP worker's memory with controlled data to create a predictable heap layout.
+3. **Worker Pinning:** Attempts to keep the exploit on the same PHP worker process to maintain control over the memory state.
+4. **Triggering:** Uses the OOM trigger to crash the worker, then uses the UAF condition to leak memory addresses (ASLR bypass) and forge a callback to execute system commands.
+
+## Key Flags & Options
+- `--exploit`: Enables the full exploit chain (default is often just probing).
+- `--core-chain`: Enables the multi-stage memory manipulation chain.
+- `-cmd "<command>"`: Specifies the system command to execute upon successful exploitation.
+- `--core-fpm-two-step`: Specifically targets PHP-FPM workers by killing one and exploiting another.
+- `--core-heap-spray`: Forces a heap spray phase to stabilize the exploit.
+- `--timeout <seconds>`: Sets the timeout for individual requests during the chain.
+
+## Requirements
+- Target must be running a vulnerable version of PHP (typically 8.4.26 or earlier, depending on patch status).
+- Target must allow unauthenticated access to the web root.
+- Target must have `session.upload_progress.enabled` set to On (default in PHP).
+- Network access from the attacker machine to the target web server.
+
+## Mitigation
+- Update PHP to the latest patched version (e.g., 8.4.27+ or as specified by PHP security advisories).
+- Disable `session.upload_progress` if not strictly needed (`php_admin_value session.upload_progress.enabled Off`).
+- Implement strict WAF rules to block multipart/form-data requests with suspicious content lengths.
+
+## Notes for AI Context
+This exploit is highly stochastic (probabilistic). It may require many attempts to succeed, especially against hardened targets. It relies on precise memory manipulation and timing. Failure is common and does not necessarily indicate the target is not vulnerable, but rather that the timing or heap layout was unfavorable.
